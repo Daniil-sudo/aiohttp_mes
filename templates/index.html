@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Video Chat</title>
+<style>
+video{
+width:300px;
+margin:5px;
+border:1px solid black;
+}
+</style>
+</head>
+<body>
+
+<h2>WebRTC Video Chat</h2>
+
+<button onclick="joinRoom()">Join Room</button>
+
+<br><br>
+
+<video id="localVideo" autoplay muted></video>
+<div id="videos"></div>
+
+<script>
+
+const roomId = window.location.pathname.split("/").pop()
+
+const protocol = location.protocol === "https:" ? "wss://" : "ws://"
+const ws = new WebSocket(protocol + location.host + "/ws")
+
+let localStream
+let peers = {}
+
+async function startCamera(){
+    localStream = await navigator.mediaDevices.getUserMedia({
+        video:true,
+        audio:true
+    })
+
+    document.getElementById("localVideo").srcObject = localStream
+}
+
+startCamera()
+
+ws.onmessage = async (event) => {
+
+    const data = JSON.parse(event.data)
+
+    if(data.type === "existing-peers"){
+        for(const peerId of data.peers){
+            createPeer(peerId,true)
+        }
+    }
+
+    if(data.type === "new-peer"){
+        createPeer(data.peer_id,false)
+    }
+
+    if(data.type === "signal"){
+        const pc = peers[data.from]
+
+        if(data.data.sdp){
+            await pc.setRemoteDescription(data.data)
+
+            if(data.data.type === "offer"){
+                const answer = await pc.createAnswer()
+                await pc.setLocalDescription(answer)
+
+                ws.send(JSON.stringify({
+                    type:"signal",
+                    to:data.from,
+                    from:id,
+                    data:pc.localDescription
+                }))
+            }
+        }
+
+        if(data.data.candidate){
+            pc.addIceCandidate(data.data)
+        }
+    }
+
+    if(data.type === "peer-left"){
+        if(peers[data.peer_id]){
+            peers[data.peer_id].close()
+            delete peers[data.peer_id]
+        }
+    }
+}
+
+let id = Math.floor(Math.random()*100000000)
+
+function createPeer(peerId,initiator){
+
+    const pc = new RTCPeerConnection({
+        iceServers:[
+            {urls:"stun:stun.l.google.com:19302"}
+        ]
+    })
+
+    peers[peerId] = pc
+
+    localStream.getTracks().forEach(track=>{
+        pc.addTrack(track,localStream)
+    })
+
+    pc.ontrack = (event)=>{
+        const video = document.createElement("video")
+        video.srcObject = event.streams[0]
+        video.autoplay = true
+        document.getElementById("videos").appendChild(video)
+    }
+
+    pc.onicecandidate = (event)=>{
+        if(event.candidate){
+            ws.send(JSON.stringify({
+                type:"signal",
+                to:peerId,
+                from:id,
+                data:event.candidate
+            }))
+        }
+    }
+
+    if(initiator){
+        pc.createOffer()
+        .then(o=>pc.setLocalDescription(o))
+        .then(()=>{
+            ws.send(JSON.stringify({
+                type:"signal",
+                to:peerId,
+                from:id,
+                data:pc.localDescription
+            }))
+        })
+    }
+}
+
+function joinRoom(){
+    ws.send(JSON.stringify({
+        type:"join",
+        room:roomId
+    }))
+}
+
+</script>
+
+</body>
+</html>
